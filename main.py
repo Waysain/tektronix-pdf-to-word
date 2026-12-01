@@ -34,6 +34,29 @@ def first_value(text, pattern, label):
     return m.group(1).strip()
 
 
+def time_to_ns(raw, digits):
+    """Извлекает время, приводит к наносекундам и округляет до `digits` знаков."""
+    match = re.search(r"([0-9.,]+)\s*(ps|ns|fs|n|s)", raw.strip(), re.I)
+    if not match:
+        # Резервный поиск, если единица измерения не указана явно
+        num_match = re.search(r"([0-9.,]+)", raw)
+        if num_match:
+            return round_text(Decimal(num_match.group(1).replace(",", ".")), digits)
+        raise ValueError("Не удалось распознать единицу времени: " + raw)
+    
+    amount = Decimal(match.group(1).replace(",", "."))
+    unit = match.group(2).lower()
+    if unit == "fs":
+        ns = amount / Decimal("1000000.0")
+    elif unit == "ps":
+        ns = amount / Decimal("1000.0")
+    elif unit == "s":
+        ns = amount * Decimal("1000.0")
+    else:
+        ns = amount  # n или ns
+    return round_text(ns, digits)
+
+
 # ----------------------------------------------------------------------------
 # 100BASE-TX
 # ----------------------------------------------------------------------------
@@ -58,31 +81,21 @@ def parse_pdf(path):
     vals["amp_sym"] = round_text(get(r"Amplitude Symmetry\s*:?\s*([0-9.]+)", p5, "симметрия амплитуды"), 3)
 
     vals["edges"] = [
-        round_text(get(r"Rise Time\(\+ve\)\s*:\s*([0-9.]+)ns", p6, "передний фронт +"), 2),
-        round_text(get(r"Rise Time\(-ve\)\s*:\s*([0-9.]+)ns", p6, "передний фронт −"), 2),
-        round_text(get(r"Fall Time\(\+ve\)\s*:\s*([0-9.]+)ns", p7, "задний фронт +"), 2),
-        round_text(get(r"Fall Time\(-ve\)\s*:\s*([0-9.]+)ns", p7, "задний фронт −"), 2)]
-
-    def symmetry_to_ns(pattern, label):
-        raw = get(pattern, p8, label)
-        match = re.fullmatch(r"([0-9.]+)\s*(ps|fs)", raw, re.I)
-        if not match:
-            raise ValueError("Не удалось распознать единицу симметрии: " + raw)
-        amount = Decimal(match.group(1))
-        unit = match.group(2).lower()
-        ns = amount / Decimal("1000.0" if unit == "ps" else "1000000.0")
-        return round_text(ns, 3)
+        time_to_ns(get(r"Rise Time\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p6, "передний фронт +"), 2),
+        time_to_ns(get(r"Rise Time\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p6, "передний фронт −"), 2),
+        time_to_ns(get(r"Fall Time\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p7, "задний фронт +"), 2),
+        time_to_ns(get(r"Fall Time\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p7, "задний фронт −"), 2)]
 
     vals["edge_sym"] = [
-        symmetry_to_ns(r"Rise/Fall Symmetry\(\+ve\)\s*:\s*([0-9.]+\s*(?:ps|fs))", "симметрия +"),
-        symmetry_to_ns(r"Rise/Fall Symmetry\(-ve\)\s*:\s*([0-9.]+\s*(?:ps|fs))", "симметрия −")]
+        time_to_ns(get(r"Rise/Fall Symmetry\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p8, "симметрия +"), 3),
+        time_to_ns(get(r"Rise/Fall Symmetry\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p8, "симметрия −"), 3)]
     
-    jitter_pos = Decimal(get(r"Transmit Jitter\(\+ve\)\s*:?\s*([0-9.]+)ps", p11, "джиттер +")) / Decimal("1000.0")
-    jitter_neg = Decimal(get(r"Transmit Jitter\(-ve\)\s*:?\s*([0-9.]+)ps", p11, "джиттер −")) / Decimal("1000.0")
-    vals["jitter"] = [round_text(jitter_pos, 2), round_text(jitter_neg, 2)]
+    vals["jitter"] = [
+        time_to_ns(get(r"Transmit Jitter\(\+ve\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p11, "джиттер +"), 2),
+        time_to_ns(get(r"Transmit Jitter\(-ve\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p11, "джиттер −"), 2)]
 
-    duty = get(r"Distortion\(Duty Cycle\)\s*:?\s*([0-9.]+)ps", p9, "искажение коэффициента заполнения")
-    duty_ns = Decimal(duty) / Decimal("1000.0")
+    duty_raw = get(r"Distortion\(Duty Cycle\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p9, "искажение коэффициента заполнения")
+    duty_ns = Decimal(time_to_ns(duty_raw, 3).replace(",", "."))
     vals["duty"] = "{} (± {})".format(round_text(duty_ns, 3), round_text(duty_ns / 2, 3))
 
     def return_loss(page_text, title):
@@ -166,8 +179,12 @@ def parse_10baset_pdf(path):
     v["imp_tx"] = impedance_table(15, "передатчик")
     v["imp_rx"] = impedance_table(19, "приёмник")
 
-    without = Decimal(find(r"Pk-Pk\s+Jitter\s+without\s+Cable\s*:?\s*([\d.]+)\s*n", 17, "Jitter without Cable").group(1))
-    with_cable = Decimal(find(r"Pk-Pk\s+Jitter\s+with\s+Cable\s*:?\s*([\d.]+)\s*n", 18, "Jitter with Cable").group(1))
+    without_raw = find(r"Pk-Pk\s+Jitter\s+without\s+Cable\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", 17, "Jitter without Cable").group(1)
+    with_cable_raw = find(r"Pk-Pk\s+Jitter\s+with\s+Cable\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", 18, "Jitter with Cable").group(1)
+    
+    without = Decimal(time_to_ns(without_raw, 2).replace(",", "."))
+    with_cable = Decimal(time_to_ns(with_cable_raw, 2).replace(",", "."))
+    
     v["jitter_without"] = "± {} ({})".format(round_text(without / 2, 2), round_text(without, 2))
     v["jitter_with"] = "± {} ({})".format(round_text(with_cable / 2, 2), round_text(with_cable, 2))
 
@@ -180,11 +197,7 @@ def parse_10baset_pdf(path):
 # 1000BASE-T (Парсинг по примеру return loss из 100)
 # ----------------------------------------------------------------------------
 def parse_1000baset_pdf(path, label):
-    """Извлекает только три столбца Measured Value (85/100/115 Ohm).
-
-    В этих PDF PyMuPDF возвращает заголовки/Spec. Value отдельно от строк
-    измерений, поэтому извлечение выполняется по координатам слов на странице.
-    """
+    """Извлекает только три столбца Measured Value (85/100/115 Ohm)."""
     pdf = fitz.open(path)
     try:
         if len(pdf) < 1:
@@ -203,8 +216,6 @@ def parse_1000baset_pdf(path, label):
 
         header_y = min(w[1] for w in measured_header)
 
-        # В таблице три колонки измерений находятся правее Spec. Value.
-        # Берём числовые dB-значения только ниже заголовка Measured Value.
         db_re = re.compile(r"^[-−]\s*\d+(?:[.,]\d+)?\s*dB;?$", re.I)
         measured_words = []
         for w in words:
@@ -221,7 +232,6 @@ def parse_1000baset_pdf(path, label):
         if not measured_words:
             raise ValueError("Не найдены значения в столбцах Measured Value.")
 
-        # Сгруппировать значения одной строки по вертикальной координате.
         measured_words.sort(key=lambda item: (item[0], item[1]))
         row_groups = []
         row_tolerance = 3.0
@@ -235,7 +245,6 @@ def parse_1000baset_pdf(path, label):
         rows = []
         for group in row_groups:
             items = sorted(group["items"], key=lambda item: item[0])
-            # Не принимаем строку, если в ней нет ровно трёх measured-значений.
             if len(items) != 3:
                 continue
             values_row = []
@@ -322,11 +331,9 @@ def fill_1000baset_docx(doc, v_a, v_b):
         if len(rl_1000) < 2:
             raise ValueError("В Word-форме не найдены 2 таблицы для 1000BASE-T (пункт 7.6.4.8).")
         
-        # Ищем таблицы по меткам BI_DA и BI_DB
         tables_a = [t for t in rl_1000 if "bi_da" in table_text(t)]
         tables_b = [t for t in rl_1000 if "bi_db" in table_text(t)]
         
-        # Резервный поиск по "Порт A" / "Порт B", если BI_DA/BI_DB не найдены
         if not (tables_a and tables_b):
             tables_a = [t for t in rl_1000 if "порт a" in table_text(t) or "port a" in table_text(t)]
             tables_b = [t for t in rl_1000 if "порт b" in table_text(t) or "port b" in table_text(t)]
@@ -339,10 +346,8 @@ def fill_1000baset_docx(doc, v_a, v_b):
         for table_obj, values_matrix in zip(rl_1000, [v_a, v_b]):
             if not values_matrix:
                 continue
-            row = 3 # Начинаем с первой строки данных
+            row = 3
             for freq_row in values_matrix:
-                # Записываем 3 значения (85, 100, 115) в столбец 2 (Результат измерения)
-                # и инкрементируем строку для каждого сопротивления
                 for value in freq_row:
                     put(table_obj, row, 2, value)
                     row += 1
