@@ -134,18 +134,59 @@ def parse_10baset_pdf(path):
         return m
 
     v = {}
-    t = pages[12]
-    for polarity, prefix in (("Pos", "amp_pos"), ("Neg", "amp_neg")):
-        mx = find(r"Max\s+" + polarity + r"\s+Peak\s+Diff\s+Voltage\s*:\s*([-+]?\d+(?:\.\d+)?)", 13, prefix + " max").group(1)
-        mn_match = re.search(r"Min\s+" + polarity + r"\s+Peak\s+Diff\s+Voltage\s*:\s*([-+]?\d+(?:\.\d+)?)", t, re.I)
-        max_value = abs(Decimal(mx))
-        min_value = abs(Decimal(mn_match.group(1))) if mn_match else None
-        
-        if min_value is None or min_value == max_value:
-            v[prefix] = round_text(max_value, 3)
-        else:
-            lo, hi = sorted((min_value, max_value))
-            v[prefix] = "От {} до {}".format(round_text(lo, 3), round_text(hi, 3))
+    # Страница 13: в некоторых PDF текстовый слой меняет порядок слов
+    # (число Max Pos может оказаться в другой строке при get_text("text")).
+    # Поэтому считываем подписи и числа по координатам слов в строке таблицы.
+    page13 = pdf[12]
+
+    def get_voltage(label):
+        words = page13.get_text("words")
+        tokens = [w[4] for w in words]
+        wanted = label.lower().split()
+        for i in range(len(tokens) - len(wanted) + 1):
+            if [x.lower() for x in tokens[i:i + len(wanted)]] == wanted:
+                row = words[i:i + len(wanted)]
+                y = sum((w[1] + w[3]) / 2 for w in row) / len(row)
+                right = max(w[2] for w in row)
+                # Значение расположено справа от подписи на той же строке.
+                candidates = [
+                    w for w in words
+                    if abs(((w[1] + w[3]) / 2) - y) <= 3.0
+                    and w[0] >= right - 1
+                ]
+                candidates.sort(key=lambda w: w[0])
+                for w in candidates:
+                    m_num = re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", w[4])
+                    if m_num:
+                        return Decimal(m_num.group(0).replace(",", "."))
+                    if re.search(r"not|avail", w[4], re.I):
+                        return None
+                return None
+        return None
+
+    max_pos = get_voltage("Max Pos Peak Diff Voltage")
+    min_pos = get_voltage("Min Pos Peak Diff Voltage")
+    max_neg = get_voltage("Max Neg Peak Diff Voltage")
+    min_neg = get_voltage("Min Neg Peak Diff Voltage")
+
+    if max_pos is None:
+        raise ValueError("10BASE-T: не найдено числовое значение Max Pos Peak Diff Voltage на странице 13.")
+    if max_neg is None:
+        raise ValueError("10BASE-T: не найдено числовое значение Max Neg Peak Diff Voltage на странице 13.")
+
+    # Для отрицательной полярности записываем модуль, знак минус не переносим.
+    # Если Min отсутствует (Not Available) или совпадает с Max — только одно число.
+    if min_pos is None or abs(min_pos) == abs(max_pos):
+        v["amp_pos"] = round_text(abs(max_pos), 3)
+    else:
+        lo, hi = sorted((abs(min_pos), abs(max_pos)))
+        v["amp_pos"] = "От {} до {}".format(round_text(lo, 3), round_text(hi, 3))
+
+    if min_neg is None or abs(min_neg) == abs(max_neg):
+        v["amp_neg"] = round_text(abs(max_neg), 3)
+    else:
+        lo, hi = sorted((abs(min_neg), abs(max_neg)))
+        v["amp_neg"] = "От {} до {}".format(round_text(lo, 3), round_text(hi, 3))
 
     m = find(r"Fundamental\s*:\s*([\d.]+)\s*MHz\s*([-+]?\s*[\d.]+)\s*dB", 14, "Fundamental")
     fundamental_db = Decimal(m.group(2).replace(" ", ""))
