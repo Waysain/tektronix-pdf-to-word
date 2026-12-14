@@ -36,7 +36,7 @@ def first_value(text, pattern, label):
 
 def time_to_ns(raw, digits):
     """Извлекает время, приводит к наносекундам и округляет до `digits` знаков."""
-    match = re.search(r"([0-9.,]+)\s*(ps|ns|fs|n|s)", raw.strip(), re.I)
+    match = re.search(r"([0-9.,]+)\s*(ps|ns|fs|n|s|p)", raw.strip(), re.I)
     if not match:
         # Резервный поиск, если единица измерения не указана явно
         num_match = re.search(r"([0-9.,]+)", raw)
@@ -48,7 +48,7 @@ def time_to_ns(raw, digits):
     unit = match.group(2).lower()
     if unit == "fs":
         ns = amount / Decimal("1000000.0")
-    elif unit == "ps":
+    elif unit in ("ps", "p"):
         ns = amount / Decimal("1000.0")
     elif unit == "s":
         ns = amount * Decimal("1000.0")
@@ -81,20 +81,20 @@ def parse_pdf(path):
     vals["amp_sym"] = round_text(get(r"Amplitude Symmetry\s*:?\s*([0-9.]+)", p5, "симметрия амплитуды"), 3)
 
     vals["edges"] = [
-        time_to_ns(get(r"Rise Time\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p6, "передний фронт +"), 2),
-        time_to_ns(get(r"Rise Time\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p6, "передний фронт −"), 2),
-        time_to_ns(get(r"Fall Time\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p7, "задний фронт +"), 2),
-        time_to_ns(get(r"Fall Time\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p7, "задний фронт −"), 2)]
+        time_to_ns(get(r"Rise Time\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p6, "передний фронт +"), 2),
+        time_to_ns(get(r"Rise Time\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p6, "передний фронт −"), 2),
+        time_to_ns(get(r"Fall Time\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p7, "задний фронт +"), 2),
+        time_to_ns(get(r"Fall Time\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p7, "задний фронт −"), 2)]
 
     vals["edge_sym"] = [
-        time_to_ns(get(r"Rise/Fall Symmetry\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p8, "симметрия +"), 3),
-        time_to_ns(get(r"Rise/Fall Symmetry\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p8, "симметрия −"), 3)]
+        time_to_ns(get(r"Rise/Fall Symmetry\(\+ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p8, "симметрия +"), 3),
+        time_to_ns(get(r"Rise/Fall Symmetry\(-ve\)\s*:\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p8, "симметрия −"), 3)]
     
     vals["jitter"] = [
-        time_to_ns(get(r"Transmit Jitter\(\+ve\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p11, "джиттер +"), 2),
-        time_to_ns(get(r"Transmit Jitter\(-ve\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p11, "джиттер −"), 2)]
+        time_to_ns(get(r"Transmit Jitter\(\+ve\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p11, "джиттер +"), 2),
+        time_to_ns(get(r"Transmit Jitter\(-ve\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p11, "джиттер −"), 2)]
 
-    duty_raw = get(r"Distortion\(Duty Cycle\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", p9, "искажение коэффициента заполнения")
+    duty_raw = get(r"Distortion\(Duty Cycle\)\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", p9, "искажение коэффициента заполнения")
     duty_ns = Decimal(time_to_ns(duty_raw, 3).replace(",", "."))
     vals["duty"] = "{} (± {})".format(round_text(duty_ns, 3), round_text(duty_ns / 2, 3))
 
@@ -220,8 +220,8 @@ def parse_10baset_pdf(path):
     v["imp_tx"] = impedance_table(15, "передатчик")
     v["imp_rx"] = impedance_table(19, "приёмник")
 
-    without_raw = find(r"Pk-Pk\s+Jitter\s+without\s+Cable\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", 17, "Jitter without Cable").group(1)
-    with_cable_raw = find(r"Pk-Pk\s+Jitter\s+with\s+Cable\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s))", 18, "Jitter with Cable").group(1)
+    without_raw = find(r"Pk-Pk\s+Jitter\s+without\s+Cable\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", 17, "Jitter without Cable").group(1)
+    with_cable_raw = find(r"Pk-Pk\s+Jitter\s+with\s+Cable\s*:?\s*([0-9.,]+\s*(?:ps|ns|fs|n|s|p))", 18, "Jitter with Cable").group(1)
     
     without = Decimal(time_to_ns(without_raw, 2).replace(",", "."))
     with_cable = Decimal(time_to_ns(with_cable_raw, 2).replace(",", "."))
